@@ -28,6 +28,7 @@ import json
 import statistics
 import time
 import uuid
+from datetime import date, timedelta
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
@@ -138,6 +139,13 @@ def evaluate_sample(sample: Dict[str, Any]) -> Dict[str, Any]:
     for turn in turns:
         payload = dict(turn.get("request") or {})
         payload.setdefault("message", turn.get("message", ""))
+        # 评测集支持相对日期占位，避免写死日期过期后整批失败
+        _today = date.today()
+        _subs = {"{{TODAY}}": _today.isoformat(), "{{TOMORROW}}": (_today + timedelta(days=1)).isoformat()}
+        payload = {
+            k: (v if not isinstance(v, str) else _subs.get(v, v))
+            for k, v in payload.items()
+        }
         if endpoint == "/chat_plan":
             payload["conversation_id"] = conversation_id
 

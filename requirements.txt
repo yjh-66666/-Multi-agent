@@ -9,3 +9,6 @@ langgraph>=0.2,<1.0
 
 # 可选：配置 REDIS_URL 后启用会话持久化（未安装/未配置时自动降级为纯内存）
 redis>=5.0
+
+# 结构化配置（skill_registry.py 依赖）
+PyYAML>=6.0

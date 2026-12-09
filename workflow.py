@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
 
+from plan_builder import assemble_plan
 from skills import (
+    AnalyzeSkill,
     IntentAgent,
     LlmSkill,
     SessionState,
@@ -44,6 +46,10 @@ class WorkflowState(TypedDict, total=False):
     poi_source: str
     ticket_date: Optional[str]
     ticket_note: str
+    ticket_captured_at: str
+    depart_window: Optional[str]
+    window_relaxed: bool
+    top_trains: List[Dict[str, Any]]
     error: str
 
 
@@ -205,6 +211,11 @@ class EnterpriseTravelWorkflow:
         # 本轮没说出意图时, 沿用会话里上一次的意图(多轮补槽不改变意图)
         intent_kind = intent.get("intent") or parse_intent_kind(message) or context.get("intent") or "query_ticket"
 
+        depart_window = (
+            AnalyzeSkill.parse_depart_window(message)
+            or context.get("depart_window")
+        )
+
         people_count = context.get("people_count", 1)
         if intent.get("people_count"):
             try:
@@ -227,6 +238,7 @@ class EnterpriseTravelWorkflow:
             "people_count": people_count,
             "preference": preference,
             "intent": intent_kind,
+            "depart_window": depart_window,
             "missing_slots": missing,
         }
         state["need_clarification"] = bool(missing)
@@ -244,6 +256,7 @@ class EnterpriseTravelWorkflow:
             depart_date=context.get("depart_date"),
             people_count=int(context.get("people_count") or 1),
             preference=str(context.get("preference") or "fast"),
+            depart_window=context.get("depart_window"),
         )
         return state
 
@@ -255,16 +268,24 @@ class EnterpriseTravelWorkflow:
         state["price_source"] = getattr(self.planner.ticket, "last_price_source", "unavailable")
         state["ticket_date"] = getattr(self.planner.ticket, "last_date", None)
         state["ticket_note"] = getattr(self.planner.ticket, "last_note", "")
+        snap = getattr(self.planner.ticket, "last_snapshot", None) or {}
+        state["ticket_captured_at"] = str(snap.get("captured_at", ""))[:10]
         return state
 
     def _ranking_agent_node(self, state: WorkflowState) -> WorkflowState:
         trip = state["trip"]
         trains = state.get("trains", [])
-        for t in trains:
-            t.score = self.planner.analyze.score_train(t, trip.preference)
-        trains.sort(key=lambda x: x.score, reverse=True)
-        state["trains"] = trains
-        state["classic_train"] = trains[0].model_dump() if trains else {}
+        ordered, relaxed, details = self.planner.analyze.rank(
+            trains, trip.preference, trip.depart_window, trip.origin, trip.destination
+        )
+        state["trains"] = ordered
+        state["classic_train"] = ordered[0].model_dump() if ordered else {}
+        state["window_relaxed"] = relaxed
+        state["depart_window"] = trip.depart_window
+        state["top_trains"] = [
+            {**t.model_dump(), **details.get(id(t), {})}
+            for t in ordered[:5]
+        ]
         return state
 
     def _poi_agent_node(self, state: WorkflowState) -> WorkflowState:
@@ -282,38 +303,29 @@ class EnterpriseTravelWorkflow:
         used_date = trip.depart_date or "自动获取当天"
         ticket_source = state.get("ticket_source", "unavailable")
         poi_source = state.get("poi_source", "unavailable")
-        tips = [
-            "本系统支持多轮对话，后续可直接追问。",
-            "酒店/美食/景点均来自高德地图实时检索，并附跳转链接。",
-        ]
         ticket_note = state.get("ticket_note") or ""
-        if ticket_source != "12306-mcp":
-            tips.append("12306 数据源本次不可用，未返回任何车次（系统不生成伪造车次）。")
-        elif not trains and ticket_note:
-            tips.append(ticket_note)
-        if poi_source != "amap-live":
-            tips.append("高德 POI 本次不可用，未返回酒店/美食/景点（系统不拼接伪造地点）。")
-
-        state["plan"] = {
-            "route_summary": f"{trip.origin} -> {trip.destination}（{used_date}）",
-            "ticket_note": ticket_note,
-            "classic_train": state.get("classic_train") or None,
-            "all_trains": [x.model_dump() for x in trains],
-            "nearby_hotels": state.get("nearby_hotels", []),
-            "nearby_foods": state.get("nearby_foods", []),
-            "nearby_attractions": state.get("nearby_attractions", []),
-            "analysis": {
-                "strategy": "Agent图编排：意图->补槽位->票务->排序->POI->汇总",
-                "train_count": len(trains),
-                "data_sources": {
-                    "ticket": ticket_source,
-                    "price": state.get("price_source", "unavailable"),
-                    "poi": poi_source,
-                    "llm": "deepseek" if self.llm_skill.enabled() else "unavailable",
-                },
-            },
-            "tips": tips,
-        }
+        captured_at = state.get("ticket_captured_at") or ""
+        state["plan"] = assemble_plan(
+            origin=trip.origin,
+            destination=trip.destination,
+            used_date=used_date,
+            trains=trains,
+            classic_train=state.get("classic_train"),
+            hotels=state.get("nearby_hotels", []),
+            foods=state.get("nearby_foods", []),
+            attractions=state.get("nearby_attractions", []),
+            ticket_source=ticket_source,
+            price_source=state.get("price_source", "unavailable"),
+            poi_source=poi_source,
+            ticket_note=ticket_note,
+            captured_at=captured_at,
+            cache_cached_at=getattr(self.planner.ticket, "last_cached_at", "") or "",
+            ticket_date=state.get("ticket_date"),
+            top_trains=state.get("top_trains") or [],
+            depart_window=state.get("depart_window"),
+            window_relaxed=bool(state.get("window_relaxed")),
+            llm_enabled=self.llm_skill.enabled(),
+        )
         return state
 
     def _response_agent_node(self, state: WorkflowState) -> WorkflowState:

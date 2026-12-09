@@ -33,6 +33,7 @@ class TripQuery(BaseModel):
     origin: str = Field(description="例如：南京")
     destination: str = Field(description="例如：长沙")
     depart_date: str = Field(description="yyyy-MM-dd")
+    depart_window: Optional[str] = Field(default=None, description="早上/上午/中午/下午/晚上")
     people_count: int = 1
     preference: PreferenceType = "fast"
     hotel_requirements: HotelRequirements = Field(default_factory=HotelRequirements)

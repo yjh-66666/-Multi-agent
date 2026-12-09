@@ -686,8 +686,8 @@ def _response_agent_node(self, state):
 def summarize(self, user_message, plan, history):
     # 优先用 LLM 生成自然语言总结
     content = self.chat([
-        {"role": "system", "content": "按经典班次->全部班次->周边推荐顺序输出中文简洁答复。"},
-        {"role": "user", "content": f"消息:{user_message}\n历史:{history[-4:]}\n数据:{plan}"},
+        {"role": "system", "content": "车次、酒店、景点已由页面卡片和表格展示，你的答复只做说明，不要逐条罗列；按“结论->住宿->提醒”三段输出，不超过 180 字。"},
+        {"role": "user", "content": f"消息:{user_message}\n历史:{history[-4:]}\n数据:{compact（Top5 + 前 15 条车次）}"},
     ], temperature=0.3)
     
     if content:
@@ -699,18 +699,16 @@ def summarize(self, user_message, plan, history):
 def _fallback(self, user_message, plan):
     c = plan.get("classic_train") or {}
     return (
-        f"已根据你的需求"{user_message}"完成规划。\n"
-        f"经典班次：{c.get('train_code')} {c.get('start_time')}-{c.get('arrive_time')}，"
-        f"历时{c.get('duration')}。\n"
-        "下方已附全部班次与周边酒店/美食/景点。"
+        f"结论：已按“{user_message}”完成规划，最推荐 {c.get('train_code')} {c.get('start_time')}-{c.get('arrive_time')}，"
+        f"历时{c.get('duration')}。"
+        "住宿：见页面“推荐住宿”；提醒：余票和票价出发前请在 12306 再确认一次。"
     )
 ```
 
 **模板兜底**（LLM 不可用时仍然可读，但只复述已查到的真实数据，不新增任何内容）：
 ```
-已根据你的需求"帮我查南京到长沙后天的高铁"完成规划。
-经典班次：G235 19:00-23:19，历时04:19。
-下方已附全部班次与周边酒店/美食/景点。
+结论：已按"帮我查南京到长沙后天的高铁"完成规划，最推荐 G235 19:00-23:19，历时04:19。
+住宿：见页面“推荐住宿”；提醒：余票和票价出发前请在 12306 再确认一次。
 ```
 
 ---
